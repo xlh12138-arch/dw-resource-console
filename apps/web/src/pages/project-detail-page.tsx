@@ -1362,6 +1362,8 @@ function ApplyTemplateBar({ envId, onDone }: { envId: number; onDone: () => void
   const [resourceType, setResourceType] = useState<string>(
     dict.activeTypes[0]?.code ?? 'ETL_SERVER',
   );
+  /** 槽位名称留空时用它兜底，与资源类型名一致 */
+  const defaultSlotRole = dict.typeLabel(resourceType);
 
   // 字典到位后校正一次：默认值可能不在启用类型里（兜底编码或类型被停用），否则下拉会显示空白
   useEffect(() => {
@@ -1389,7 +1391,9 @@ function ApplyTemplateBar({ envId, onDone }: { envId: number; onDone: () => void
   });
 
   const addSlot = useMutation({
-    mutationFn: () => envApi.addSlots(envId, { resourceType, slotRole }),
+    // 名称为空就用默认值（资源类型名），不用逼用户先填一遍
+    mutationFn: () =>
+      envApi.addSlots(envId, { resourceType, slotRole: slotRole.trim() || defaultSlotRole }),
     onSuccess: () => {
       push('success', '已新增槽位');
       setSlotRole('');
@@ -1431,20 +1435,19 @@ function ApplyTemplateBar({ envId, onDone }: { envId: number; onDone: () => void
           />
         </Field>
       </div>
-      <div className="w-40">
+      <div className="w-48">
         <Field label="槽位名称">
+          {/* 留空即用默认值；默认值以灰斜体占位符给出，避免提示行把这一格撑高、与左侧下拉错位 */}
           <Input
             value={slotRole}
+            title={slotRole || defaultSlotRole}
+            className="h-9 py-0 placeholder:italic"
             onChange={(e) => setSlotRole(e.target.value)}
-            placeholder="如：备用调度节点"
+            placeholder={`默认 ${defaultSlotRole}`}
           />
         </Field>
       </div>
-      <Button
-        variant="outline"
-        disabled={!slotRole || addSlot.isPending}
-        onClick={() => addSlot.mutate()}
-      >
+      <Button variant="outline" disabled={addSlot.isPending} onClick={() => addSlot.mutate()}>
         <Plus size={13} />
         加槽位
       </Button>
