@@ -41,6 +41,13 @@ export interface ResourceQuery {
   owner?: string;
   /** 标签：支持逗号分隔多值（同时包含） */
   tag?: string;
+  /**
+   * 属性筛选：JSON 数组字符串，形如 `[{"key":"IP","value":"10.2"}]`。
+   * 用 JSON 而非多个重复参数，是为了让「属性名」与公共筛选参数互不影响。
+   */
+  attrFilters?: string;
+  /** 多个属性条件之间取「且」还是「或」 */
+  attrMode?: 'and' | 'or';
   projectId?: number;
   projectEnvId?: number;
   /** 按资源 id 精确定位（子资源跳父资源时只看该资源） */
@@ -93,6 +100,11 @@ export const resourcesApi = {
       available: boolean;
       conflicts: { code: string; name: string; typeLabel: string }[];
     }>(`/resources/check-ip${toQuery({ ip })}`),
+  /** 某类型下某属性在库里实际出现过的值，供属性筛选下拉选择；q 用于按输入模糊过滤 */
+  attributeValues: (type: string, key: string, q?: string) =>
+    api.get<{ value: string; count: number }[]>(
+      `/resources/attribute-values${toQuery({ type, key, q })}`,
+    ),
   exportCsv: (query: ResourceQuery) => api.text(`/resources/export${toQuery(query)}`),
   importCsv: (body: { type: string; csv: string; onConflict: 'skip' | 'overwrite' }) =>
     api.post<{

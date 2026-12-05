@@ -102,6 +102,71 @@ check('关键字搜索命中 GDS', search.json.meta?.total >= 3, `total=${search
 const sorted = await req('/resources?sortBy=name&sortOrder=asc&pageSize=5', { token: A });
 check('排序参数可用', Array.isArray(sorted.json.items));
 
+/** 属性筛选：attrFilters 是 JSON 数组，attrMode 决定条件之间是 and 还是 or */
+const attrQuery = (filters, mode) => {
+  const params = new URLSearchParams({ type: 'ETL_SERVER', pageSize: '200' });
+  params.set('attrFilters', JSON.stringify(filters));
+  if (mode) params.set('attrMode', mode);
+  return `/resources?${params.toString()}`;
+};
+const attrFuzzy = await req(attrQuery([{ key: 'IP', value: '10.10.1.1' }]), { token: A });
+check(
+  '属性模糊匹配筛出 2 台 ETL',
+  attrFuzzy.json.meta?.total === 2,
+  `total=${attrFuzzy.json.meta?.total}`,
+);
+const attrAnd = await req(
+  attrQuery([
+    { key: 'USER_NAME', value: 'etladmin' },
+    { key: 'OS', value: 'linux' },
+  ]),
+  { token: A },
+);
+check(
+  '两个属性 and 且忽略大小写命中 3 台',
+  attrAnd.json.meta?.total === 3,
+  `total=${attrAnd.json.meta?.total}`,
+);
+const attrOr = await req(
+  attrQuery(
+    [
+      { key: 'IP', value: '10.10.1.11' },
+      { key: 'IP', value: '10.11.1.22' },
+    ],
+    'or',
+  ),
+  { token: A },
+);
+check(
+  '同一属性两个值 or 命中 2 台',
+  attrOr.json.meta?.total === 2,
+  `total=${attrOr.json.meta?.total}`,
+);
+const attrAndConflict = await req(
+  attrQuery([
+    { key: 'IP', value: '10.10.1.11' },
+    { key: 'IP', value: '10.10.1.12' },
+  ]),
+  { token: A },
+);
+check('同一属性两个值 and 命中 0 台', attrAndConflict.json.meta?.total === 0);
+const attrValues = await req('/resources/attribute-values?type=ETL_SERVER&key=IP', { token: A });
+check(
+  '属性候选值来自库里实际数据',
+  Array.isArray(attrValues.json) && attrValues.json.some((i) => i.value === '10.10.1.11'),
+  JSON.stringify(attrValues.json)?.slice(0, 120),
+);
+const attrValuesQ = await req('/resources/attribute-values?type=ETL_SERVER&key=IP&q=10.10', {
+  token: A,
+});
+check(
+  '属性候选值支持按输入过滤',
+  Array.isArray(attrValuesQ.json) && attrValuesQ.json.every((i) => i.value.includes('10.10')),
+  `count=${attrValuesQ.json?.length}`,
+);
+const attrBad = await req('/resources?attrFilters=not-json', { token: A });
+check('非法 attrFilters 返回 422', attrBad.status === 422);
+
 console.log('\n[4] 统计概览');
 const stats = await req('/stats/overview', { token: A });
 check('统计接口返回总量', stats.json.total === 16, `total=${stats.json.total}`);

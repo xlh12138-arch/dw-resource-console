@@ -104,6 +104,27 @@ export const resourceUpdateSchema = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: '至少需要更新一个字段' });
 
+/** 属性筛选条件的组合方式：且（全部满足）或 或（任一满足） */
+export const ATTR_FILTER_MODES = ['and', 'or'] as const;
+export type AttrFilterMode = (typeof ATTR_FILTER_MODES)[number];
+
+export const attrFilterSchema = z.object({
+  /** 资源类型的动态属性 key（字典里的字段编码，不是显示名） */
+  key: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, '属性字段不合法'),
+  /** 模糊匹配的值；下拉里给出的是库里实际存在的值，也允许手输 */
+  value: z.string().trim().min(1, '属性筛选值不能为空').max(120),
+});
+export type AttrFilter = z.infer<typeof attrFilterSchema>;
+
+/** 属性值下拉项：库里实际出现过的值，按出现次数排序 */
+export const attrValueCountSchema = z.object({
+  value: z.string(),
+  count: z.number().int(),
+});
+
 export const resourceQuerySchema = z.object({
   q: z.string().trim().max(64).optional(),
   type: resourceTypeCodeSchema.optional(),
@@ -113,6 +134,44 @@ export const resourceQuerySchema = z.object({
   owner: z.string().trim().max(64).optional(),
   /** 标签过滤：支持逗号分隔的多个标签，按「同时包含」匹配 */
   tag: z.string().trim().max(120).optional(),
+  /**
+   * 属性筛选：按资源类型的动态属性过滤，形如 [{"key":"IP","value":"10.2"}]，
+   * 值一律按模糊匹配。放在一个 JSON 参数里，避免属性名与公共筛选参数重名。
+   */
+  attrFilters: z
+    .string()
+    .trim()
+    .max(2000)
+    .optional()
+    .transform((raw, ctx): AttrFilter[] => {
+      if (!raw) return [];
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'attrFilters 必须是 JSON 数组' });
+        return z.NEVER;
+      }
+      if (!Array.isArray(parsed)) {
+        ctx.addIssue({ code: 'custom', message: 'attrFilters 必须是 JSON 数组' });
+        return z.NEVER;
+      }
+      const conditions: AttrFilter[] = [];
+      for (const item of parsed) {
+        const result = attrFilterSchema.safeParse(item);
+        if (!result.success) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `属性筛选条件不合法：${result.error.issues[0]?.message ?? '格式错误'}`,
+          });
+          return z.NEVER;
+        }
+        conditions.push(result.data);
+      }
+      return conditions;
+    }),
+  /** 多个属性条件之间取「且」还是「或」 */
+  attrMode: z.enum(ATTR_FILTER_MODES).default('and'),
   /** 按资源 id 精确定位（用于「从子资源跳到父资源」时只看该资源本身） */
   id: z.coerce.number().int().positive().optional(),
   /** 逗号分隔的 id 集合；台账勾选导出时按该集合精确取数，不再叠加其他筛选 */

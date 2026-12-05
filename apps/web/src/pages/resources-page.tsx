@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Download,
   FileSpreadsheet,
   FolderTree,
@@ -14,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type ChangeEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   RESOURCE_STATUSES,
@@ -104,6 +105,38 @@ function FilterChip({
   );
 }
 
+/** 一条属性筛选：属性名用字典里的字段 key，值按模糊匹配 */
+interface AttrCondition {
+  key: string;
+  value: string;
+}
+
+/**
+ * 属性条件存在 URL 的一个 JSON 参数里：属性名与公共筛选参数不会撞车，
+ * 也便于分享带筛选的链接。坏数据一律当成「没有条件」，不让整页打不开。
+ */
+function parseAttrConditions(raw: string | null): AttrCondition[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.flatMap((item) => {
+    const entry = item as { key?: unknown; value?: unknown };
+    if (typeof entry.key !== 'string' || typeof entry.value !== 'string') return [];
+    const key = entry.key.trim();
+    const value = entry.value.trim();
+    return key && value ? [{ key, value }] : [];
+  });
+}
+
+function toAttrFiltersParam(conditions: AttrCondition[]): string | undefined {
+  return conditions.length > 0 ? JSON.stringify(conditions) : undefined;
+}
+
 function download(filename: string, content: string): void {
   const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -154,6 +187,8 @@ export function ResourcesPage() {
       projectEnvId: num('projectEnvId'),
       parentId: num('parentId'),
       tag: p.get('tag') ?? undefined,
+      attrFilters: p.get('attrFilters') ?? undefined,
+      attrMode: p.get('attrMode') === 'or' ? 'or' : undefined,
       rootOnly: p.get('rootOnly') === 'true' ? true : undefined,
       unassigned: p.get('unassigned') === 'true' ? true : undefined,
     };
@@ -243,6 +278,71 @@ export function ResourcesPage() {
   const toggleTag = (tag: string) => {
     applyTag(activeTags.includes(tag) ? activeTags.filter((t) => t !== tag) : [...activeTags, tag]);
   };
+
+  /* ----------------------------- 属性筛选 ----------------------------- */
+
+  const attrConditions = useMemo(
+    () => parseAttrConditions(searchParams.get('attrFilters')),
+    [searchParams],
+  );
+  /** 多个属性条件之间：and = 同时满足，or = 任一满足 */
+  const attrMode: 'and' | 'or' = searchParams.get('attrMode') === 'or' ? 'or' : 'and';
+  const [attrEditorOpen, setAttrEditorOpen] = useState(false);
+  const [attrKey, setAttrKey] = useState('');
+  const [attrValue, setAttrValue] = useState('');
+  const [attrQueryTerm, setAttrQueryTerm] = useState('');
+  const attrValueListId = useId();
+
+  /** 属性名跟着资源类型走：没选类型时给不出属性清单 */
+  const attrFields = useMemo(
+    () => (query.type ? dict.attrFields(query.type) : []),
+    [dict, query.type],
+  );
+  const activeAttrField = attrFields.find((f) => f.key === attrKey);
+
+  /** 输入停顿后再去库里捞候选值：IP 这类字段几乎每条都不同，必须带 q 才捞得到 */
+  useEffect(() => {
+    const term = attrValue.trim();
+    const timer = setTimeout(() => setAttrQueryTerm(term), 250);
+    return () => clearTimeout(timer);
+  }, [attrValue]);
+
+  /** 库里实际出现过的值：供下拉直接选，也可以照样手输做模糊匹配 */
+  const attrValueCounts = useQuery({
+    queryKey: ['resource-attr-values', query.type, attrKey, attrQueryTerm],
+    queryFn: () =>
+      resourcesApi.attributeValues(query.type as string, attrKey, attrQueryTerm || undefined),
+    enabled: Boolean(query.type && attrKey),
+    staleTime: 30_000,
+  });
+
+  const attrSuggestions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const opt of activeAttrField?.options ?? []) seen.set(opt.value, opt.label);
+    for (const item of attrValueCounts.data ?? []) {
+      if (!seen.has(item.value)) seen.set(item.value, item.value);
+    }
+    return [...seen.entries()].map(([value, label]) => ({ value, label }));
+  }, [activeAttrField, attrValueCounts.data]);
+
+  const applyAttrConditions = (next: AttrCondition[]) => {
+    setFilter({ attrFilters: toAttrFiltersParam(next) });
+  };
+
+  const addAttrCondition = () => {
+    const key = attrKey.trim();
+    const value = attrValue.trim();
+    if (!key || !value) return;
+    // 同一属性只留一条，重复添加视为改值
+    applyAttrConditions([...attrConditions.filter((c) => c.key !== key), { key, value }]);
+    setAttrValue('');
+  };
+
+  const removeAttrCondition = (key: string) => {
+    applyAttrConditions(attrConditions.filter((c) => c.key !== key));
+  };
+
+  const attrLabelOf = (key: string) => attrFields.find((f) => f.key === key)?.label ?? key;
 
   const bulkAssign = useMutation({
     mutationFn: (projectId: number) => resourcesApi.bulkAssign({ ids: selected, projectId }),
@@ -406,7 +506,10 @@ export function ResourcesPage() {
                 value={query.type ?? ''}
                 placeholder="全部类型"
                 options={dict.typeOptions()}
-                onChange={(e) => setFilter({ type: e.target.value || undefined })}
+                onChange={(e) => {
+                  // 属性清单跟着类型走，换类型后旧的属性条件已无意义，一并清掉
+                  setFilter({ type: e.target.value || undefined, attrFilters: undefined });
+                }}
               />
             </Field>
           </div>
@@ -510,6 +613,130 @@ export function ResourcesPage() {
           >
             重置
           </Button>
+        </div>
+
+        {/* 属性筛选：属性名随资源类型变化，值可手输模糊匹配，也可从库里实际值里选 */}
+        <div className="border-t border-slate-100 px-5 py-2.5" data-testid="attr-filter">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-ml-2"
+              aria-expanded={attrEditorOpen}
+              onClick={() => setAttrEditorOpen((open) => !open)}
+            >
+              <ChevronDown
+                size={13}
+                aria-hidden="true"
+                className={attrEditorOpen ? '' : '-rotate-90'}
+              />
+              属性筛选
+              {attrConditions.length > 0 ? (
+                <span className="ml-0.5 rounded-full bg-slate-100 px-1.5 text-[11px] text-slate-600">
+                  {attrConditions.length}
+                </span>
+              ) : null}
+            </Button>
+            {attrConditions.length > 0 ? (
+              <>
+                <span className="text-slate-400">
+                  {attrMode === 'and' ? '需同时满足' : '任一满足即可'}
+                </span>
+                {attrConditions.map((condition) => (
+                  <FilterChip
+                    key={condition.key}
+                    label={`${attrLabelOf(condition.key)}：${condition.value}`}
+                    onRemove={() => removeAttrCondition(condition.key)}
+                  />
+                ))}
+              </>
+            ) : (
+              <span className="text-slate-400">按资源类型的属性过滤，属性名随类型变化</span>
+            )}
+          </div>
+
+          {attrEditorOpen ? (
+            <div className="mt-2.5" data-testid="attr-filter-editor">
+              {query.type ? (
+                <>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="w-44">
+                      <Field label="属性">
+                        <Select
+                          value={attrKey}
+                          placeholder="选择属性"
+                          options={attrFields.map((field) => ({
+                            value: field.key,
+                            label: field.label,
+                          }))}
+                          onChange={(e) => {
+                            setAttrKey(e.target.value);
+                            setAttrValue('');
+                          }}
+                        />
+                      </Field>
+                    </div>
+                    <div className="w-56">
+                      <Field label="筛选值（模糊匹配）">
+                        <Input
+                          className="h-9 py-0"
+                          list={attrValueListId}
+                          value={attrValue}
+                          disabled={!attrKey}
+                          placeholder={attrKey ? '输入或下拉选择' : '先选属性'}
+                          onChange={(e) => setAttrValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') addAttrCondition();
+                          }}
+                        />
+                      </Field>
+                    </div>
+                    <div className="w-36">
+                      <Field label="条件之间">
+                        <Select
+                          value={attrMode}
+                          options={[
+                            { value: 'and', label: '同时满足（且）' },
+                            { value: 'or', label: '任一满足（或）' },
+                          ]}
+                          onChange={(e) =>
+                            setFilter({ attrMode: e.target.value === 'or' ? 'or' : undefined })
+                          }
+                        />
+                      </Field>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={!attrKey || !attrValue.trim()}
+                      onClick={addAttrCondition}
+                    >
+                      <Plus size={13} />
+                      添加条件
+                    </Button>
+                    {attrConditions.length > 0 ? (
+                      <Button variant="ghost" size="sm" onClick={() => applyAttrConditions([])}>
+                        清空属性条件
+                      </Button>
+                    ) : null}
+                  </div>
+                  <datalist id={attrValueListId}>
+                    {attrSuggestions.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </datalist>
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    「筛选值」支持模糊匹配，也可以直接选库里已有的值；属性条件与上面的类型、环境等筛选取「且」。
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  先在上方选择「资源类型」，属性清单会跟着类型变化。
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
 
         {/* 当前生效的筛选：每一项都可以单独移除，互不影响 */}

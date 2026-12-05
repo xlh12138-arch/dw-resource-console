@@ -625,6 +625,11 @@ export const resourceService = {
     };
   },
 
+  /** 属性筛选值：某类型下该属性在库里实际出现过的值，供台账筛选下拉选择 */
+  async attributeValues(type: string, key: string, q?: string) {
+    return resourceRepository.attrValueCounts(type, key, { q });
+  },
+
   /** 资源详情：DTO + 容量明细 + 被哪些项目/环境/槽位引用 + 父子层级 */
   async get(id: number): Promise<ResourceDetail> {
     const row = await resourceRepository.findById(id);

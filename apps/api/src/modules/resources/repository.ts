@@ -1,12 +1,22 @@
-import { and, asc, count, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, like, or, sql, type SQL } from 'drizzle-orm';
 import { config } from '../../config/env.js';
 import { db, firstRow } from '../../db/index.js';
 import { getTypeMeta } from '../dict/validator.js';
 import { envSlots, projectEnvironments, resources, type ResourceRow } from '../../db/schema.js';
-import type { resourceQuerySchema } from '@dw/shared';
+import type { AttrFilter, resourceQuerySchema } from '@dw/shared';
 import type { z } from 'zod';
 
-export type ResourceQuery = z.infer<typeof resourceQuerySchema>;
+/**
+ * 内部调用方（项目快照、概览最近更新）只关心分页与排序，不必构造属性筛选；
+ * 因此这两个字段在这里放宽为可选，缺省即「不筛属性」。
+ */
+export type ResourceQuery = Omit<
+  z.infer<typeof resourceQuerySchema>,
+  'attrFilters' | 'attrMode'
+> & {
+  attrFilters?: AttrFilter[];
+  attrMode?: 'and' | 'or';
+};
 
 const SORT_COLUMNS = {
   updatedAt: resources.updatedAt,
@@ -31,6 +41,28 @@ export interface Paged<T> {
  */
 export interface ResourceScope {
   slotResourceIds?: number[];
+}
+
+/** 取 attrs 里某个字段的文本值：PG 用 ->>，SQLite 用 json_extract */
+function attrText(key: string) {
+  return config.db.driver === 'postgres'
+    ? sql<string | null>`${resources.attrs} ->> ${key}`
+    : sql<string | null>`json_extract(${resources.attrs}, ${`$.${key}`})`;
+}
+
+/**
+ * 单条属性筛选：该字段的文本值模糊包含筛选值。
+ * 统一转小写比较，避免 PG 的 like 区分大小写、SQLite 不区分造成两端结果不一致。
+ */
+function attrLike(expression: SQL, term: string) {
+  const pattern = `%${term}%`;
+  return config.db.driver === 'postgres'
+    ? sql`${expression} ilike ${pattern}`
+    : sql`lower(${expression}) like lower(${pattern})`;
+}
+
+function attrFilterClause(filter: AttrFilter) {
+  return attrLike(sql`coalesce(${attrText(filter.key)}, '')`, filter.value);
 }
 
 function buildWhere(q: ResourceQuery, scope?: ResourceScope) {
@@ -61,6 +93,11 @@ function buildWhere(q: ResourceQuery, scope?: ResourceScope) {
       .filter(Boolean)) {
       clauses.push(sql`cast(${resources.tags} as text) like ${`%"${tag}"%`}`);
     }
+  }
+  // 属性筛选：条件之间的「且 / 或」由前端选择，整体再与其余筛选条件取「且」
+  if (q.attrFilters?.length) {
+    const attrClauses = q.attrFilters.map(attrFilterClause);
+    clauses.push(q.attrMode === 'or' ? or(...attrClauses) : and(...attrClauses));
   }
   if (q.unassigned) clauses.push(isNull(resources.projectId));
   // 精确按 id 定位（子资源跳父资源时只看该资源本身）
@@ -163,6 +200,36 @@ export const resourceRepository = {
       .select()
       .from(resources)
       .where(sql`cast(${resources.attrs} as text) like ${`%"${ip}"%`}`);
+  },
+
+  /**
+   * 某类型下某个属性在库里实际出现过的值，按出现次数排序。
+   * 台账的属性筛选下拉用它，避免用户凭空猜值。
+   * 值分布很散（比如 IP 几乎每条都不同）时靠 q 做模糊过滤，否则只能看到前几十个。
+   */
+  async attrValueCounts(
+    type: string,
+    key: string,
+    options: { q?: string; limit?: number } = {},
+  ): Promise<{ value: string; count: number }[]> {
+    const { q, limit = 50 } = options;
+    const expression = attrText(key);
+    const conditions = [eq(resources.type, type), sql`${expression} is not null`];
+    if (q) conditions.push(attrLike(expression, q));
+    const rows = await db
+      .select({ value: expression, total: count() })
+      .from(resources)
+      .where(and(...conditions))
+      // 按第 1 个选择列分组：表达式里带占位符时，PG 不认「group by 同一表达式」，用序号才稳
+      .groupBy(sql`1`)
+      .orderBy(desc(count()), asc(sql`1`))
+      .limit(limit);
+    return rows
+      .map((row) => ({
+        value: row.value == null ? '' : String(row.value),
+        count: Number(row.total),
+      }))
+      .filter((row) => row.value !== '');
   },
 
   async countBy(field: 'type' | 'environment' | 'status' | 'datacenter') {

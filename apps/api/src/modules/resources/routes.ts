@@ -1,4 +1,5 @@
 import {
+  attrValueCountSchema,
   bulkDeleteResultSchema,
   bulkDeleteSchema,
   importResultSchema,
@@ -11,6 +12,7 @@ import {
   resourceQuerySchema,
   resourceSchema,
   resourceTimelineSchema,
+  resourceTypeCodeSchema,
   resourceUpdateSchema,
 } from '@dw/shared';
 import { z } from 'zod';
@@ -91,6 +93,27 @@ export const resourceRoutes: FastifyPluginAsyncZod = async (app) => {
       withTransaction(() =>
         resourceService.bulkRemove(request.body.ids, actorOf(request), request.id),
       ),
+  );
+
+  /** 属性筛选值：某类型下该属性实际出现过的值，供台账的属性筛选下拉 */
+  app.get(
+    '/resources/attribute-values',
+    {
+      ...guard,
+      schema: {
+        querystring: z.object({
+          type: resourceTypeCodeSchema,
+          key: z
+            .string()
+            .trim()
+            .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, '属性字段不合法'),
+          q: z.string().trim().max(64).optional(),
+        }),
+        response: { 200: z.array(attrValueCountSchema) },
+      },
+    },
+    async (request) =>
+      resourceService.attributeValues(request.query.type, request.query.key, request.query.q),
   );
 
   // 详情：在资源 DTO 之上补充容量明细与「被哪些项目/环境引用」
