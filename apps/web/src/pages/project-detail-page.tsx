@@ -122,6 +122,8 @@ export function ProjectDetailPage() {
   } | null>(null);
   const [editEnv, setEditEnv] = useState<ProjectEnvDto | null>(null);
   const [envView, setEnvView] = useState<'slots' | 'timeline'>('slots');
+  /** 环境弹窗内「加槽位 / 追加模板」成功即落库：自增以清掉弹窗的未保存标记 */
+  const [envSavedSeq, setEnvSavedSeq] = useState(0);
   const [resourceDetailId, setResourceDetailId] = useState<number | null>(null);
   const [resourceDetailSeed, setResourceDetailSeed] = useState<ResourceDto | null>(null);
   const [editingResource, setEditingResource] = useState<ResourceDto | null>(null);
@@ -729,6 +731,8 @@ export function ProjectDetailPage() {
         title={env ? `${env.name} · 资源槽位` : '环境详情'}
         desc={env ? `${env.environmentLabel} · 模板 ${env.templateName ?? '自定义'}` : undefined}
         onClose={() => setActiveEnv(null)}
+        dirtyResetKey={envSavedSeq}
+        dirtyHint="「加槽位」与「追加模板」是点一下立即保存的，不需要再单独保存。"
         footer={
           <>
             {canDelete && env && (
@@ -1009,6 +1013,8 @@ export function ProjectDetailPage() {
                     envId={env.id}
                     onDone={() => {
                       invalidateAll();
+                      // 槽位已落库：清掉环境弹窗的未保存标记，避免关闭时误提示
+                      setEnvSavedSeq((seq) => seq + 1);
                     }}
                   />
                 )}
