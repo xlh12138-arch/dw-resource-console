@@ -241,6 +241,222 @@ export function Select({
   );
 }
 
+/** 组合框候选项：hint 用于右侧补充说明（如「12 条」） */
+export interface ComboboxOption {
+  value: string;
+  label?: string;
+  hint?: string;
+}
+
+/** 把候选项里与输入词重合的一段标出来，长列表里更容易确认挑中的是哪条 */
+function markMatch(text: string, term: string): ReactNode {
+  const trimmed = term.trim();
+  if (!trimmed) return text;
+  const at = text.toLowerCase().indexOf(trimmed.toLowerCase());
+  if (at < 0) return text;
+  return (
+    <>
+      {text.slice(0, at)}
+      <span className="rounded-[3px] bg-signal-100 px-0.5">
+        {text.slice(at, at + trimmed.length)}
+      </span>
+      {text.slice(at + trimmed.length)}
+    </>
+  );
+}
+
+/**
+ * 输入框 + 候选面板（combobox）：既能自由输入做模糊匹配，也能直接点候选填值。
+ *
+ * 这里刻意不用原生 <datalist>：Chrome/Edge 不给它画下拉三角，只有开始输入后才浮出候选，
+ * 内网部分国产内核浏览器还会把它退化成纯文本补全，用户看到的就是「没有下拉、选不了」。
+ *
+ * 候选不在组件内做远端请求：调用方按输入词去服务端捞「库里实际出现过的值」，
+ * 本地只再按同一个词收一次，这样字典预置选项和库里的实际值可以混在一张表里展示。
+ */
+export function Combobox({
+  id,
+  value,
+  onValueChange,
+  options = [],
+  placeholder,
+  disabled,
+  loading,
+  emptyText = '没有匹配的已有值，可直接输入',
+  onEnter,
+  className,
+  ariaLabel,
+}: {
+  id?: string;
+  value: string;
+  onValueChange: (next: string) => void;
+  options?: readonly ComboboxOption[];
+  placeholder?: string;
+  disabled?: boolean;
+  /** 候选正在拉取时在输入框右侧转圈 */
+  loading?: boolean;
+  emptyText?: string;
+  /** 没有高亮候选时按回车：交给调用方做「添加条件」之类的提交动作 */
+  onEnter?: () => void;
+  className?: string;
+  ariaLabel?: string;
+}) {
+  const reactId = useId();
+  const listId = `combobox-${reactId}`;
+  const optionId = (index: number) => `${listId}-option-${index}`;
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+
+  const items = useMemo(
+    () => options.map((o) => ({ value: o.value, label: o.label ?? o.value, hint: o.hint })),
+    [options],
+  );
+
+  /** 本地收一次：服务端已经按输入词过滤过，这里主要管字典里预置的固定选项 */
+  const filtered = useMemo(() => {
+    const term = value.trim().toLowerCase();
+    if (!term) return items;
+    return items.filter(
+      (o) => o.value.toLowerCase().includes(term) || o.label.toLowerCase().includes(term),
+    );
+  }, [items, value]);
+
+  // 候选集变了要把高亮挪回顶部，否则可能指到已经不在列表里的那一项
+  useEffect(() => {
+    setActive(-1);
+  }, [value]);
+
+  // 键盘上下移动时把高亮项滚进可视区
+  useEffect(() => {
+    if (!open || active < 0) return;
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [active, open]);
+
+  const pick = (index: number) => {
+    const item = filtered[index];
+    if (!item) return;
+    onValueChange(item.value);
+    setOpen(false);
+    setActive(-1);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <div ref={rootRef} className={cn('relative', className)}>
+      <input
+        ref={inputRef}
+        id={id}
+        type="text"
+        role="combobox"
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
+        aria-label={ariaLabel}
+        autoComplete="off"
+        className={cn(controlBase, 'h-9 py-0 pr-14')}
+        value={value}
+        disabled={disabled}
+        placeholder={placeholder}
+        onChange={(e) => {
+          onValueChange(e.target.value);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        // 选完一个值后输入框仍保持焦点，再点它不会再触发 focus，这里补一次展开
+        onClick={() => setOpen(true)}
+        onBlur={(e) => {
+          if (!rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setOpen(true);
+            setActive((prev) =>
+              filtered.length === 0 ? -1 : Math.min(prev + 1, filtered.length - 1),
+            );
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActive((prev) => Math.max(prev - 1, 0));
+            return;
+          }
+          if (e.key === 'Escape') {
+            setOpen(false);
+            setActive(-1);
+            return;
+          }
+          if (e.key === 'Tab') {
+            setOpen(false);
+            return;
+          }
+          if (e.key === 'Enter') {
+            // 有高亮候选就先填值，再按一次回车才是「添加条件」
+            if (open && active >= 0) {
+              e.preventDefault();
+              pick(active);
+              return;
+            }
+            onEnter?.();
+          }
+        }}
+      />
+      <span className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center gap-1.5">
+        {loading ? <Spinner className="h-3.5 w-3.5" /> : null}
+        <ChevronDown
+          size={14}
+          aria-hidden="true"
+          className={cn('text-slate-400 transition-transform', open && 'rotate-180')}
+        />
+      </span>
+      {open ? (
+        <ul
+          id={listId}
+          ref={listRef}
+          role="listbox"
+          aria-label={ariaLabel}
+          className="absolute inset-x-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-[8px] border border-slate-200 bg-white py-1 shadow-lg"
+        >
+          {filtered.length === 0 ? (
+            <li className="px-3 py-2 text-xs text-slate-500">{emptyText}</li>
+          ) : (
+            filtered.map((item, index) => (
+              <li
+                key={item.value}
+                id={optionId(index)}
+                data-index={index}
+                role="option"
+                aria-selected={index === active}
+                // 按下鼠标时不要抢走输入框焦点，否则面板会先被 blur 关掉
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => pick(index)}
+                className={cn(
+                  'flex cursor-pointer items-center justify-between gap-3 px-3 py-1.5 text-sm',
+                  index === active ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                )}
+              >
+                <span className="truncate">{markMatch(item.label, value)}</span>
+                {item.hint ? (
+                  <span className="shrink-0 text-[11px] tabular-nums text-slate-400">
+                    {item.hint}
+                  </span>
+                ) : null}
+              </li>
+            ))
+          )}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 export function Switch({
   checked,
   onChange,

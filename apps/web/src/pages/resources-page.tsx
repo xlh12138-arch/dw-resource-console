@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   RESOURCE_STATUSES,
@@ -43,6 +43,7 @@ import {
   Button,
   Card,
   ClickableBadge,
+  Combobox,
   EmptyState,
   ErrorBanner,
   Field,
@@ -291,7 +292,6 @@ export function ResourcesPage() {
   const [attrKey, setAttrKey] = useState('');
   const [attrValue, setAttrValue] = useState('');
   const [attrQueryTerm, setAttrQueryTerm] = useState('');
-  const attrValueListId = useId();
 
   /** 属性名跟着资源类型走：没选类型时给不出属性清单 */
   const attrFields = useMemo(
@@ -317,12 +317,17 @@ export function ResourcesPage() {
   });
 
   const attrSuggestions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of attrValueCounts.data ?? []) counts.set(item.value, item.count);
     const seen = new Map<string, string>();
     for (const opt of activeAttrField?.options ?? []) seen.set(opt.value, opt.label);
     for (const item of attrValueCounts.data ?? []) {
       if (!seen.has(item.value)) seen.set(item.value, item.value);
     }
-    return [...seen.entries()].map(([value, label]) => ({ value, label }));
+    return [...seen.entries()].map(([value, label]) => {
+      const count = counts.get(value);
+      return { value, label, hint: count ? `${count} 条` : undefined };
+    });
   }, [activeAttrField, attrValueCounts.data]);
 
   const applyAttrConditions = (next: AttrCondition[]) => {
@@ -676,18 +681,20 @@ export function ResourcesPage() {
                         />
                       </Field>
                     </div>
-                    <div className="w-56">
+                    <div className="w-64">
                       <Field label="筛选值（模糊匹配）">
-                        <Input
-                          className="h-9 py-0"
-                          list={attrValueListId}
+                        <Combobox
                           value={attrValue}
+                          onValueChange={setAttrValue}
+                          options={attrSuggestions}
                           disabled={!attrKey}
-                          placeholder={attrKey ? '输入或下拉选择' : '先选属性'}
-                          onChange={(e) => setAttrValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') addAttrCondition();
-                          }}
+                          loading={Boolean(attrKey) && attrValueCounts.isFetching}
+                          placeholder={attrKey ? '输入模糊匹配，或点开选已有值' : '先选属性'}
+                          ariaLabel="属性筛选值"
+                          emptyText={
+                            attrKey ? '库里没有匹配的值，可直接输入后添加' : '先选上面的属性'
+                          }
+                          onEnter={addAttrCondition}
                         />
                       </Field>
                     </div>
@@ -719,15 +726,8 @@ export function ResourcesPage() {
                       </Button>
                     ) : null}
                   </div>
-                  <datalist id={attrValueListId}>
-                    {attrSuggestions.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </datalist>
                   <p className="mt-1.5 text-xs text-slate-500">
-                    「筛选值」支持模糊匹配，也可以直接选库里已有的值；属性条件与上面的类型、环境等筛选取「且」。
+                    「筛选值」点开是库里该属性实际出现过的值（右侧是条数），也可以直接手输做模糊匹配；属性条件与上面的类型、环境等筛选取「且」。
                   </p>
                 </>
               ) : (
