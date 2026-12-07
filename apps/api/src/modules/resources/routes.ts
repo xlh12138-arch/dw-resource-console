@@ -1,5 +1,5 @@
 import {
-  attrValueCountSchema,
+  attrValueOptionsSchema,
   bulkDeleteResultSchema,
   bulkDeleteSchema,
   importResultSchema,
@@ -109,7 +109,7 @@ export const resourceRoutes: FastifyPluginAsyncZod = async (app) => {
             .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, '属性字段不合法'),
           q: z.string().trim().max(64).optional(),
         }),
-        response: { 200: z.array(attrValueCountSchema) },
+        response: { 200: attrValueOptionsSchema },
       },
     },
     async (request) =>

@@ -150,19 +150,63 @@ const attrAndConflict = await req(
   { token: A },
 );
 check('同一属性两个值 and 命中 0 台', attrAndConflict.json.meta?.total === 0);
+
+/** 匹配方式：match 缺省为 contains（模糊包含），equals 为精确等于且区分大小写 */
+const attrEqualsIpHit = await req(
+  attrQuery([{ key: 'IP', value: '10.10.1.11', match: 'equals' }]),
+  { token: A },
+);
+check(
+  '属性精确等于只命中完全相同的值',
+  attrEqualsIpHit.json.meta?.total === 1,
+  `total=${attrEqualsIpHit.json.meta?.total}`,
+);
+const attrEqualsIpMiss = await req(
+  attrQuery([{ key: 'IP', value: '10.10.1.1', match: 'equals' }]),
+  { token: A },
+);
+check(
+  '属性精确等于不做片段匹配',
+  attrEqualsIpMiss.json.meta?.total === 0,
+  `total=${attrEqualsIpMiss.json.meta?.total}`,
+);
+const attrFuzzyOs = await req(attrQuery([{ key: 'OS', value: 'linux' }]), { token: A });
+const attrEqualsOsLower = await req(attrQuery([{ key: 'OS', value: 'linux', match: 'equals' }]), {
+  token: A,
+});
+check(
+  '属性精确等于区分大小写（模糊包含不区分）',
+  (attrFuzzyOs.json.meta?.total ?? 0) > 0 && attrEqualsOsLower.json.meta?.total === 0,
+  `fuzzy=${attrFuzzyOs.json.meta?.total}, equals=${attrEqualsOsLower.json.meta?.total}`,
+);
+const attrEqualsOsExact = await req(attrQuery([{ key: 'OS', value: 'Linux', match: 'equals' }]), {
+  token: A,
+});
+check(
+  '属性精确等于命中同一写法',
+  attrEqualsOsExact.json.meta?.total === attrFuzzyOs.json.meta?.total,
+  `equals=${attrEqualsOsExact.json.meta?.total}, fuzzy=${attrFuzzyOs.json.meta?.total}`,
+);
 const attrValues = await req('/resources/attribute-values?type=ETL_SERVER&key=IP', { token: A });
 check(
   '属性候选值来自库里实际数据',
-  Array.isArray(attrValues.json) && attrValues.json.some((i) => i.value === '10.10.1.11'),
+  Array.isArray(attrValues.json?.items) &&
+    attrValues.json.items.some((i) => i.value === '10.10.1.11'),
   JSON.stringify(attrValues.json)?.slice(0, 120),
+);
+check(
+  '属性候选值带回不同值总数（用于提示被截断）',
+  Number.isInteger(attrValues.json?.total) && attrValues.json.total >= attrValues.json.items.length,
+  `total=${attrValues.json?.total}, items=${attrValues.json?.items?.length}`,
 );
 const attrValuesQ = await req('/resources/attribute-values?type=ETL_SERVER&key=IP&q=10.10', {
   token: A,
 });
 check(
   '属性候选值支持按输入过滤',
-  Array.isArray(attrValuesQ.json) && attrValuesQ.json.every((i) => i.value.includes('10.10')),
-  `count=${attrValuesQ.json?.length}`,
+  Array.isArray(attrValuesQ.json?.items) &&
+    attrValuesQ.json.items.every((i) => i.value.includes('10.10')),
+  `count=${attrValuesQ.json?.items?.length}`,
 );
 const attrBad = await req('/resources?attrFilters=not-json', { token: A });
 check('非法 attrFilters 返回 422', attrBad.status === 422);
@@ -812,7 +856,8 @@ const shortNew = await req('/auth/password', {
 });
 check('不足 10 位的新密码被契约拦截', shortNew.status === 400 || shortNew.status === 422);
 
-const changedPwd = `Moved#${Date.now().toString(36)}`;
+// 固定口令，避免 Date.now().toString(36) 偶尔不含数字而触发 NO_DIGIT
+const changedPwd = 'Moved#Sm0ke-Pass-2026';
 const changed = await req('/auth/password', {
   method: 'POST',
   token: U,

@@ -108,22 +108,35 @@ export const resourceUpdateSchema = z
 export const ATTR_FILTER_MODES = ['and', 'or'] as const;
 export type AttrFilterMode = (typeof ATTR_FILTER_MODES)[number];
 
+/** 属性筛选值的匹配方式：模糊（包含）或精确（等于） */
+export const ATTR_MATCH_MODES = ['contains', 'equals'] as const;
+export type AttrMatchMode = (typeof ATTR_MATCH_MODES)[number];
+
 export const attrFilterSchema = z.object({
   /** 资源类型的动态属性 key（字典里的字段编码，不是显示名） */
   key: z
     .string()
     .trim()
     .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, '属性字段不合法'),
-  /** 模糊匹配的值；下拉里给出的是库里实际存在的值，也允许手输 */
+  /** 筛选值；下拉里给出的是库里实际存在的值，也允许手输 */
   value: z.string().trim().min(1, '属性筛选值不能为空').max(120),
+  /** 匹配方式；老链接里没有这个字段时按模糊包含处理 */
+  match: z.enum(ATTR_MATCH_MODES).default('contains'),
 });
 export type AttrFilter = z.infer<typeof attrFilterSchema>;
 
-/** 属性值下拉项：库里实际出现过的值，按出现次数排序 */
+/** 属性值下拉项：库里实际出现过的值，按出现次数排序；value 为空串表示「未填写」 */
 export const attrValueCountSchema = z.object({
   value: z.string(),
   count: z.number().int(),
 });
+
+/** 属性值下拉数据：值分布很散时只返回最常见的若干条，total 是该属性不同值的总数 */
+export const attrValueOptionsSchema = z.object({
+  items: z.array(attrValueCountSchema),
+  total: z.number().int(),
+});
+export type AttrValueOptions = z.infer<typeof attrValueOptionsSchema>;
 
 export const resourceQuerySchema = z.object({
   q: z.string().trim().max(64).optional(),
@@ -135,8 +148,9 @@ export const resourceQuerySchema = z.object({
   /** 标签过滤：支持逗号分隔的多个标签，按「同时包含」匹配 */
   tag: z.string().trim().max(120).optional(),
   /**
-   * 属性筛选：按资源类型的动态属性过滤，形如 [{"key":"IP","value":"10.2"}]，
-   * 值一律按模糊匹配。放在一个 JSON 参数里，避免属性名与公共筛选参数重名。
+   * 属性筛选：按资源类型的动态属性过滤，形如
+   * [{"key":"IP","value":"10.2","match":"contains"}]，match 缺省按模糊包含。
+   * 放在一个 JSON 参数里，避免属性名与公共筛选参数重名。
    */
   attrFilters: z
     .string()

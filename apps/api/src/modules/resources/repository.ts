@@ -68,8 +68,9 @@ function attrText(key: string) {
 }
 
 /**
- * 单条属性筛选：该字段的文本值模糊包含筛选值。
- * 统一转小写比较，避免 PG 的 like 区分大小写、SQLite 不区分造成两端结果不一致。
+ * 单条属性筛选：模糊包含或精确等于。
+ * 模糊匹配统一转小写比较，避免 PG 的 like 区分大小写、SQLite 不区分造成两端结果不一致；
+ * 精确匹配做字面比较（区分大小写），两种驱动语义一致。
  */
 function attrLike(expression: SQL, term: string) {
   const pattern = `%${term}%`;
@@ -78,8 +79,18 @@ function attrLike(expression: SQL, term: string) {
     : sql`lower(${expression}) like lower(${pattern})`;
 }
 
+/** 精确匹配：PG 上给参数显式加 ::text，避免 DWS 在 unknown 参数上纠结重载 */
+function attrEquals(expression: SQL, term: string) {
+  return config.db.driver === 'postgres'
+    ? sql`${expression} = ${term}::text`
+    : sql`${expression} = ${term}`;
+}
+
 function attrFilterClause(filter: AttrFilter) {
-  return attrLike(sql`coalesce(${attrText(filter.key)}, '')`, filter.value);
+  const expression = attrText(filter.key);
+  return filter.match === 'equals'
+    ? attrEquals(expression, filter.value)
+    : attrLike(sql`coalesce(${expression}, '')`, filter.value);
 }
 
 function buildWhere(q: ResourceQuery, scope?: ResourceScope) {
@@ -220,31 +231,38 @@ export const resourceRepository = {
   /**
    * 某类型下某个属性在库里实际出现过的值，按出现次数排序。
    * 台账的属性筛选下拉用它，避免用户凭空猜值。
-   * 值分布很散（比如 IP 几乎每条都不同）时靠 q 做模糊过滤，否则只能看到前几十个。
+   * 值分布很散（比如 IP 几乎每条都不同）时靠 q 做模糊过滤，否则只看最常见的 limit 个；
+   * 未填写的行同样是一条数据，值记为 undefined，由调用方转成空串展示。
    */
   async attrValueCounts(
     type: string,
     key: string,
     options: { q?: string; limit?: number } = {},
-  ): Promise<{ value: string; count: number }[]> {
+  ): Promise<{ items: { value: string; count: number }[]; total: number }> {
     const { q, limit = 50 } = options;
     const expression = attrText(key);
-    const conditions = [eq(resources.type, type), sql`${expression} is not null`];
+    const conditions = [eq(resources.type, type)];
     if (q) conditions.push(attrLike(expression, q));
     const rows = await db
-      .select({ value: expression, total: count() })
+      .select({
+        value: expression,
+        total: count(),
+        // 分组总数：窗口函数在分组之后、limit 之前计算，省一次 count(distinct) 查询
+        groups: sql<number>`count(*) over ()`,
+      })
       .from(resources)
       .where(and(...conditions))
-      // 按第 1 个选择列分组：表达式已内联为字面量，序号分组在 PG 与 DWS 上都能用
+      // 按第 1 个选择列分组、按第 2 个（出现次数）排序：都是输出列序号，PG 与 DWS 都认
       .groupBy(sql`1`)
-      .orderBy(desc(count()), asc(sql`1`))
+      .orderBy(desc(sql`2`), asc(sql`1`))
       .limit(limit);
-    return rows
-      .map((row) => ({
+    return {
+      items: rows.map((row) => ({
         value: row.value == null ? '' : String(row.value),
         count: Number(row.total),
-      }))
-      .filter((row) => row.value !== '');
+      })),
+      total: rows.length > 0 ? Number(rows[0]?.groups ?? rows.length) : 0,
+    };
   },
 
   async countBy(field: 'type' | 'environment' | 'status' | 'datacenter') {

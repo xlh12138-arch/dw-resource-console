@@ -241,11 +241,12 @@ export function Select({
   );
 }
 
-/** 组合框候选项：hint 用于右侧补充说明（如「12 条」） */
+/** 组合框候选项：hint 用于右侧补充说明（如「12 条」），disabled 表示只展示不可选 */
 export interface ComboboxOption {
   value: string;
   label?: string;
   hint?: string;
+  disabled?: boolean;
 }
 
 /** 把候选项里与输入词重合的一段标出来，长列表里更容易确认挑中的是哪条 */
@@ -311,7 +312,13 @@ export function Combobox({
   const listRef = useRef<HTMLUListElement | null>(null);
 
   const items = useMemo(
-    () => options.map((o) => ({ value: o.value, label: o.label ?? o.value, hint: o.hint })),
+    () =>
+      options.map((o) => ({
+        value: o.value,
+        label: o.label ?? o.value,
+        hint: o.hint,
+        disabled: o.disabled === true,
+      })),
     [options],
   );
 
@@ -339,11 +346,22 @@ export function Combobox({
 
   const pick = (index: number) => {
     const item = filtered[index];
-    if (!item) return;
+    if (!item || item.disabled) return;
     onValueChange(item.value);
     setOpen(false);
     setActive(-1);
     inputRef.current?.focus();
+  };
+
+  /** 上下键跳过只展示不可选的项（比如「（空）」那一行） */
+  const stepActive = (from: number, delta: 1 | -1) => {
+    let index = from;
+    for (let guard = 0; guard <= filtered.length; guard += 1) {
+      index += delta;
+      if (index < 0 || index >= filtered.length) return from;
+      if (!filtered[index]?.disabled) return index;
+    }
+    return from;
   };
 
   return (
@@ -378,13 +396,13 @@ export function Combobox({
             e.preventDefault();
             setOpen(true);
             setActive((prev) =>
-              filtered.length === 0 ? -1 : Math.min(prev + 1, filtered.length - 1),
+              filtered.length === 0 ? -1 : Math.min(stepActive(prev, 1), filtered.length - 1),
             );
             return;
           }
           if (e.key === 'ArrowUp') {
             e.preventDefault();
-            setActive((prev) => Math.max(prev - 1, 0));
+            setActive((prev) => Math.max(stepActive(prev, -1), 0));
             return;
           }
           if (e.key === 'Escape') {
@@ -428,18 +446,24 @@ export function Combobox({
           ) : (
             filtered.map((item, index) => (
               <li
-                key={item.value}
+                key={item.value === '' ? '__empty__' : item.value}
                 id={optionId(index)}
                 data-index={index}
                 role="option"
                 aria-selected={index === active}
+                aria-disabled={item.disabled || undefined}
                 // 按下鼠标时不要抢走输入框焦点，否则面板会先被 blur 关掉
                 onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActive(index)}
+                onMouseEnter={() => {
+                  if (!item.disabled) setActive(index);
+                }}
                 onClick={() => pick(index)}
                 className={cn(
-                  'flex cursor-pointer items-center justify-between gap-3 px-3 py-1.5 text-sm',
-                  index === active ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                  'flex items-center justify-between gap-3 px-3 py-1.5 text-sm',
+                  item.disabled ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer',
+                  !item.disabled && index === active
+                    ? 'bg-slate-100 text-slate-900'
+                    : !item.disabled && 'text-slate-700',
                 )}
               >
                 <span className="truncate">{markMatch(item.label, value)}</span>

@@ -102,7 +102,7 @@ export const resourcesApi = {
     }>(`/resources/check-ip${toQuery({ ip })}`),
   /** 某类型下某属性在库里实际出现过的值，供属性筛选下拉选择；q 用于按输入模糊过滤 */
   attributeValues: (type: string, key: string, q?: string) =>
-    api.get<{ value: string; count: number }[]>(
+    api.get<{ items: { value: string; count: number }[]; total: number }>(
       `/resources/attribute-values${toQuery({ type, key, q })}`,
     ),
   exportCsv: (query: ResourceQuery) => api.text(`/resources/export${toQuery(query)}`),
