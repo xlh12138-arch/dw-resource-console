@@ -201,7 +201,7 @@ export const resourceQuerySchema = z.object({
   sortBy: z
     .string()
     .regex(
-      /^(updatedAt|createdAt|name|code|type|environment|status|datacenter|owner|attr:[A-Za-z][A-Za-z0-9_]*)$/,
+      /^(updatedAt|createdAt|name|code|type|environment|status|datacenter|owner|attr:[A-Za-z][A-Za-z0-9_]{0,63})$/,
       '不支持按该列排序',
     )
     .default('updatedAt'),

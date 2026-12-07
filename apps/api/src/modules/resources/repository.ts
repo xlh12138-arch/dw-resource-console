@@ -43,11 +43,28 @@ export interface ResourceScope {
   slotResourceIds?: number[];
 }
 
-/** 取 attrs 里某个字段的文本值：PG 用 ->>，SQLite 用 json_extract */
+/** 属性名只允许标识符形态，内联进 SQL 前再校验一次，杜绝注入 */
+const ATTR_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+function assertAttrKey(key: string) {
+  if (!ATTR_KEY_PATTERN.test(key)) {
+    throw new Error(`非法的属性名：${key}`);
+  }
+}
+
+/**
+ * 取 attrs 里某个字段的文本值：PG 用 ->>，SQLite 用 json_extract。
+ *
+ * 属性名必须内联成字面量，不能走占位符：`->>` 同时有 (jsonb, text) 与
+ * (jsonb, integer) 两个重载，DWS 8.2.1（PG 9.2 内核的推断逻辑）无法为
+ * `attrs ->> $1` 定出重载而直接报错；本地 PG 14+ 会推断成 text，所以只在
+ * DWS 暴露。属性名已由 attrFilterSchema 与 assertAttrKey 双重约束。
+ */
 function attrText(key: string) {
+  assertAttrKey(key);
   return config.db.driver === 'postgres'
-    ? sql<string | null>`${resources.attrs} ->> ${key}`
-    : sql<string | null>`json_extract(${resources.attrs}, ${`$.${key}`})`;
+    ? sql<string | null>`${resources.attrs} ->> ${sql.raw(`'${key}'`)}`
+    : sql<string | null>`json_extract(${resources.attrs}, ${sql.raw(`'$.${key}'`)})`;
 }
 
 /**
@@ -130,9 +147,7 @@ export const resourceRepository = {
     const where = buildWhere(q, scope);
     const attrKey = q.sortBy.startsWith('attr:') ? q.sortBy.slice(5) : null;
     const sortExpression = attrKey
-      ? config.db.driver === 'postgres'
-        ? sql`${resources.attrs} ->> ${attrKey}`
-        : sql`json_extract(${resources.attrs}, ${`$.${attrKey}`})`
+      ? attrText(attrKey)
       : SORT_COLUMNS[q.sortBy as keyof typeof SORT_COLUMNS];
     const [{ value: total }] = await db.select({ value: count() }).from(resources).where(where);
     const rows = await db
@@ -220,7 +235,7 @@ export const resourceRepository = {
       .select({ value: expression, total: count() })
       .from(resources)
       .where(and(...conditions))
-      // 按第 1 个选择列分组：表达式里带占位符时，PG 不认「group by 同一表达式」，用序号才稳
+      // 按第 1 个选择列分组：表达式已内联为字面量，序号分组在 PG 与 DWS 上都能用
       .groupBy(sql`1`)
       .orderBy(desc(count()), asc(sql`1`))
       .limit(limit);
